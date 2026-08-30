@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Absensi Siswa</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+  :root{--biru:#2563eb;--biru-tua:#1e3a8a;--hijau:#16a34a;--merah:#dc2626;--kuning:#d97706;--abu:#f3f4f6;--teks:#1f2937;}
+  *{box-sizing:border-box;}
+  body{margin:0;font-family:-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--abu);color:var(--teks);}
+  .navbar{background:var(--biru-tua);color:#fff;display:flex;justify-content:space-between;align-items:center;padding:14px 24px;flex-wrap:wrap;}
+  .navbar-brand{font-weight:700;font-size:1.1rem;}
+  .navbar-menu a{color:#fff;text-decoration:none;margin-left:18px;font-size:.95rem;cursor:pointer;}
+  .navbar-menu a:hover{text-decoration:underline;}
+  .container{max-width:1000px;margin:24px auto;padding:0 16px;}
+  .card{background:#fff;border-radius:12px;padding:20px;box-shadow:0 1px 4px rgba(0,0,0,.08);margin-bottom:20px;}
+  .grid-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px;margin-bottom:20px;}
+  .stat-box{background:#fff;border-radius:12px;padding:18px;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,.08);}
+  .stat-box .angka{font-size:2rem;font-weight:700;}
+  .stat-box .label{color:#6b7280;font-size:.85rem;}
+  .badge{display:inline-block;padding:3px 10px;border-radius:999px;font-size:.78rem;font-weight:600;color:#fff;}
+  .badge-hadir{background:var(--hijau);}
+  .badge-telat{background:var(--kuning);}
+  .badge-ditolak_lokasi,.badge-ditolak_lain{background:var(--merah);}
+  .badge-belum{background:#9ca3af;}
+  table{width:100%;border-collapse:collapse;background:#fff;border-radius:8px;overflow:hidden;}
+  th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #e5e7eb;font-size:.9rem;}
+  th{background:#f9fafb;}
+  .btn{display:inline-block;background:var(--biru);color:#fff;padding:10px 18px;border:none;border-radius:8px;cursor:pointer;font-size:.95rem;text-decoration:none;}
+  .btn:hover{background:var(--biru-tua);}
+  .btn-secondary{background:#6b7280;}
+  input[type=text],input[type=password],input[type=date],select,input[type=file]{width:100%;padding:10px;border:1px solid #d1d5db;border-radius:8px;margin-bottom:12px;font-size:.95rem;}
+  .alert{padding:12px 16px;border-radius:8px;margin-bottom:16px;font-size:.9rem;}
+  .alert-success{background:#dcfce7;color:#166534;}
+  .alert-danger{background:#fee2e2;color:#991b1b;}
+  .alert-warning{background:#fef9c3;color:#854d0e;}
+  .alert-info{background:#dbeafe;color:#1e40af;}
+  .login-wrap{max-width:380px;margin:80px auto;}
+  #qr-reader,#video-scan{width:100%;border-radius:12px;}
+  .hidden{display:none !important;}
+  .loading{text-align:center;padding:40px;color:#6b7280;}
+  .qr-besar{display:flex;justify-content:center;padding:30px;}
+  .timer-text{text-align:center;font-size:1.2rem;font-weight:700;color:var(--biru);}
+  .layar-fullscreen{background:#111827;color:#fff;min-height:100vh;text-align:center;padding:40px;}
+  .layar-fullscreen #qrcode img,.layar-fullscreen #qrcode canvas{background:#fff;padding:16px;border-radius:16px;}
+</style>
+</head>
+<body>
+
+<!-- ======================= NAVBAR ======================= -->
+<nav class="navbar hidden" id="navbar">
+  <div class="navbar-brand">📋 Absensi Siswa</div>
+  <div class="navbar-menu" id="navbar-menu"></div>
+</nav>
+
+<main class="container" id="app"></main>
+
+<script>
+/* =====================================================================
+   KONFIGURASI -- ISI DENGAN URL WEB APP GOOGLE APPS SCRIPT ANDA
+   Deploy > New deployment > Web app > salin URL yang diakhiri /exec
+   ===================================================================== */
+const CONFIG = {
+  API_URL: "https://script.google.com/macros/s/AKfycby2mX0m1kgO8LbCou9ako4xGOuhyb6mJ2SufsK4fEuBW0JQlRQ83yqHUNfI119Q3MiVXw/exec",
+  QR_TOKEN_LIFETIME_SECONDS: 30,
+};
+
+/* ===================== HELPER PANGGIL BACKEND ===================== */
+async function api(action, payload = {}) {
+  const res = await fetch(CONFIG.API_URL, {
+    method: "POST",
+    // Content-Type text/plain sengaja dipakai supaya browser TIDAK
+    // mengirim preflight OPTIONS (yang tidak didukung Apps Script).
+    // Isi body tetap JSON valid, dan Apps Script mem-parse-nya via
+    // JSON.parse(e.postData.contents).
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({ action, ...payload }),
+  });
+  return res.json();
+}
+
+/* ===================== STATE SESI (localStorage) ===================== */
+function getUser() {
+  const raw = localStorage.getItem("absensi_user");
+  return raw ? JSON.parse(raw) : null;
+}
+function setUser(tipe, user) {
+  localStorage.setItem("absensi_user", JSON.stringify({ tipe, ...user }));
+}
+function clearUser() {
+  localStorage.removeItem("absensi_user");
+}
+
+/* ===================== ROUTER SEDERHANA ===================== */
+const app = document.getElementById("app");
+const navbar = document.getElementById("navbar");
+const navbarMenu = document.getElementById("navbar-menu");
+
+function navigasi(route) {
+  window.location.hash = route;
+}
+
+window.addEventListener("hashchange", render);
+window.addEventListener("DOMContentLoaded", render);
+
+function render() {
+  const hash = window.location.hash.replace("#", "") || "login";
+  const [route, ...params] = hash.split("/");
+  const user = getUser();
+
+  // Halaman layar QR fullscreen tidak butuh login (dipasang di proyektor)
+  if (route === "layar") {
+    navbar.classList.add("hidden");
+    return renderLayarQR(params[0]);
+  }
+
+  if (!user && route !== "login") {
+    navigasi("login");
+    return;
+  }
+
+  updateNavbar(user);
+
+  if (route === "login") return renderLogin();
+  if (user.tipe === "siswa") {
+    if (route === "scan") return renderScan(user);
+    if (route === "riwayat") return renderRiwayatSiswa(user);
+    return renderDashboardSiswa(user);
+  } else {
+    if (route === "sesi") return renderSesi(user);
+    if (route === "siswa") return renderKelolaSiswa(user);
+    if (route === "laporan") return renderLaporan(user);
+    return renderDashboardAdmin(user);
+  }
+}
+
+function updateNavbar(user) {
+  if (!user) { navbar.classList.add("hidden"); return; }
+  navbar.classList.remove("hidden");
+  if (user.tipe === "siswa") {
+    navbarMenu.innerHTML = `
+      <a onclick="navigasi('dashboard')">Dashboard</a>
+      <a onclick="navigasi('scan')">Scan Absen</a>
+      <a onclick="navigasi('riwayat')">Riwayat</a>
+      <a onclick="logout()">Keluar</a>`;
+  } else {
+    navbarMenu.innerHTML = `
+      <a onclick="navigasi('dashboard')">Dashboard</a>
+      <a onclick="navigasi('sesi')">Sesi Absensi</a>
+      <a onclick="navigasi('siswa')">Data Siswa</a>
+      <a onclick="navigasi('laporan')">Laporan</a>
+      <a onclick="logout()">Keluar</a>`;
+  }
+}
+
+function logout() {
+  clearUser();
+  navigasi("login");
+}
+
+/* ===================== HALAMAN: LOGIN ===================== */
+function renderLogin() {
+  app.innerHTML = `
+    <div class="login-wrap">
+      <div class="card">
+        <h2 style="text-align:center;">Masuk</h2>
+        <p style="text-align:center;color:#6b7280;font-size:.9rem;">
+          Siswa: gunakan NIS. Guru/Admin: gunakan username.
+        </p>
+        <div id="login-alert"></div>
+        <label>NIS / Username</label>
+        <input type="text" id="in-identitas" autofocus>
+        <label>Password</label>
+        <input type="password" id="in-password">
+        <button class="btn" style="width:100%;" onclick="doLogin()">Login</button>
+      </div>
+    </div>`;
+}
+
+async function doLogin() {
+  const identitas = document.getElementById("in-identitas").value.trim();
+  const password = document.getElementById("in-password").value;
+  if (!identitas || !password) return;
+
+  const alertBox = document.getElementById("login-alert");
+  alertBox.innerHTML = `<div class="loading">Memproses...</div>`;
+
+  const res = await api("login", { identitas, password });
+  if (res.ok) {
+    setUser(res.tipe, res.user);
+    navigasi(res.tipe === "siswa" ? "dashboard" : "dashboard");
+  } else {
+    alertBox.innerHTML = `<div class="alert alert-danger">${res.pesan}</div>`;
+  }
+}
+
+/* ===================== HALAMAN: DASHBOARD SISWA ===================== */
+async function renderDashboardSiswa(user) {
+  app.innerHTML = `<div class="loading">Memuat dashboard...</div>`;
+  const res = await api("dashboardSiswa", { siswaId: user.id });
+
+  let baris = "";
+  (res.sesiHariIni || []).forEach((s) => {
+    const sudah = res.sudahAbsenIds.includes(Number(s.ID));
+    baris += `<tr>
+      <td>${kapital(s.Jenis)}</td>
+      <td>${sudah ? '<span class="badge badge-hadir">Sudah Absen</span>' : '<span class="badge badge-belum">Belum Absen</span>'}</td>
+      <td>${sudah ? "—" : `<a class="btn" onclick="navigasi('scan')">Absen Sekarang</a>`}</td>
+    </tr>`;
+  });
+
+  app.innerHTML = `
+    <div class="card">
+      <h2>Halo, ${user.nama} 👋</h2>
+      <p>NIS: ${user.nis} &middot; Kelas: ${user.kelas}</p>
+    </div>
+    <div class="card">
+      <h3>Sesi Absensi Hari Ini</h3>
+      ${res.sesiHariIni && res.sesiHariIni.length
+        ? `<table><tr><th>Jenis</th><th>Status</th><th>Aksi</th></tr>${baris}</table>`
+        : `<p>Belum ada sesi absensi yang dibuka hari ini.</p>`}
+    </div>`;
+}
+
+/* ===================== HALAMAN: RIWAYAT SISWA ===================== */
+async function renderRiwayatSiswa(user) {
+  app.innerHTML = `<div class="loading">Memuat riwayat...</div>`;
+  const res = await api("riwayatSiswa", { siswaId: user.id });
+
+  let baris = (res.data || [])
+    .map(
+      (r) => `<tr>
+      <td>${formatTanggalJam(r.WaktuScan)}</td>
+      <td><span class="badge badge-${r.Status}">${r.Status}</span></td>
+      <td>${r.JarakMeter} m</td>
+    </tr>`
+    )
+    .join("");
+
+  app.innerHTML = `
+    <div class="card">
+      <h2>Riwayat Absensi Saya</h2>
+      <table>
+        <tr><th>Waktu</th><th>Status</th><th>Jarak</th></tr>
+        ${baris || `<tr><td colspan="3">Belum ada riwayat.</td></tr>`}
+      </table>
+    </div>`;
+}
+
+/* ===================== HALAMAN: SCAN ABSEN (QR + GPS + SELFIE) ===================== */
+let _qrToken = null;
+let _sesiIdAktif = null;
+let _html5QrCode = null;
+
+function renderScan(user) {
+  app.innerHTML = `
+    <div class="card">
+      <h2>Absen Masuk</h2>
+      <p id="scan-step">Langkah 1: Arahkan kamera ke QR yang ditampilkan di layar sekolah.</p>
+      <div id="qr-area"><div id="qr-reader"></div></div>
+      <div id="selfie-area" class="hidden">
+        <video id="video-scan" autoplay playsinline></video>
+        <canvas id="canvas-selfie" class="hidden"></canvas>
+        <button class="btn" id="btn-ambil-selfie" style="margin-top:12px;width:100%;">📸 Ambil Selfie</button>
+      </div>
+      <div id="hasil-area" class="hidden">
+        <div id="hasil-pesan" class="alert"></div>
+        <a class="btn btn-secondary" onclick="navigasi('dashboard')">Kembali ke Dashboard</a>
+      </div>
+    </div>`;
+
+  mulaiScanQR(user);
+}
+
+function mulaiScanQR(user) {
+  _html5QrCode = new Html5Qrcode("qr-reader");
+  _html5QrCode
+    .start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: 250 },
+      (decodedText) => {
+        // decodedText berisi "sesiId:token"
+        const [sesiId, token] = decodedText.split(":");
+        _sesiIdAktif = sesiId;
+        _qrToken = token;
+        _html5QrCode.stop().then(() => {
+          document.getElementById("qr-area").classList.add("hidden");
+          mulaiSelfie(user);
+        });
+      },
+      () => {}
+    )
+    .catch((err) => {
+      document.getElementById("scan-step").textContent = "Gagal membuka kamera: " + err;
+    });
+}
+
+function mulaiSelfie(user) {
+  document.getElementById("scan-step").textContent = "Langkah 2: Ambil foto selfie untuk verifikasi kehadiran.";
+  const selfieArea = document.getElementById("selfie-area");
+  selfieArea.classList.remove("hidden");
+
+  navigator.mediaDevices
+    .getUserMedia({ video: { facingMode: "user" } })
+    .then((stream) => {
+      document.getElementById("video-scan").srcObject = stream;
+      window._streamSelfie = stream;
+    })
+    .catch((err) => {
+      document.getElementById("scan-step").textContent = "Gagal mengakses kamera depan: " + err;
+    });
+
+  document.getElementById("btn-ambil-selfie").onclick = () => ambilSelfie(user);
+}
+
+function ambilSelfie(user) {
+  const video = document.getElementById("video-scan");
+  const canvas = document.getElementById("canvas-selfie");
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext("2d").drawImage(video, 0, 0);
+  const selfieBase64 = canvas.toDataURL("image/jpeg", 0.8);
+
+  if (window._streamSelfie) window._streamSelfie.getTracks().forEach((t) => t.stop());
+  document.getElementById("selfie-area").classList.add("hidden");
+  document.getElementById("scan-step").textContent = "Langkah 3: Mengambil lokasi GPS...";
+
+  if (!navigator.geolocation) {
+    tampilkanHasilScan(false, "Perangkat tidak mendukung GPS.");
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    async (pos) => {
+      document.getElementById("scan-step").textContent = "Mengirim data absensi...";
+      const res = await api("scan", {
+        siswaId: user.id,
+        sesiId: _sesiIdAktif,
+        token: _qrToken,
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        selfieBase64,
+      });
+      tampilkanHasilScan(res.ok, res.pesan);
+    },
+    (err) => tampilkanHasilScan(false, "Gagal mengambil lokasi GPS: " + err.message),
+    { enableHighAccuracy: true, timeout: 15000 }
+  );
+}
+
+function tampilkanHasilScan(ok, pesan) {
+  document.getElementById("scan-step").classList.add("hidden");
+  const hasilArea = document.getElementById("hasil-area");
+  hasilArea.classList.remove("hidden");
+  const p = document.getElementById("hasil-pesan");
+  p.textContent = pesan;
+  p.className = "alert " + (ok ? "alert-success" : "alert-danger");
+}
+
+/* ===================== HALAMAN: DASHBOARD ADMIN ===================== */
+async function renderDashboardAdmin(user) {
+  app.innerHTML = `<div class="loading">Memuat dashboard...</div>`;
+  const res = await api("dashboardAdmin", {});
+
+  let baris = (res.sesiHariIni || [])
+    .map(
+      (s) => `<tr>
+      <td>${kapital(s.Jenis)}</td>
+      <td>${s.Aktif ? "Aktif" : "Nonaktif"}</td>
+      <td><a class="btn" onclick="navigasi('layar/${s.ID}')" target="_blank" href="#layar/${s.ID}">Tampilkan QR</a></td>
+    </tr>`
+    )
+    .join("");
+
+  app.innerHTML = `
+    <h2>Dashboard Absensi — ${user.nama}</h2>
+    <div class="grid-stats">
+      <div class="stat-box"><div class="angka">${res.totalSiswa}</div><div class="label">Total Siswa Aktif</div></div>
+      <div class="stat-box"><div class="angka" style="color:#16a34a;">${res.hadir}</div><div class="label">Hadir Hari Ini</div></div>
+      <div class="stat-box"><div class="angka" style="color:#d97706;">${res.telat}</div><div class="label">Telat Hari Ini</div></div>
+      <div class="stat-box"><div class="angka" style="color:#dc2626;">${res.ditolak}</div><div class="label">Ditolak</div></div>
+      <div class="stat-box"><div class="angka" style="color:#9ca3af;">${res.belumAbsen}</div><div class="label">Belum Absen</div></div>
+    </div>
+    <div class="card">
+      <h3>Sesi Absensi Hari Ini</h3>
+      ${res.sesiHariIni && res.sesiHariIni.length
+        ? `<table><tr><th>Jenis</th><th>Status</th><th>Aksi</th></tr>${baris}</table>`
+        : `<p>Belum ada sesi hari ini. <a onclick="navigasi('sesi')" style="cursor:pointer;">Buat sesi baru</a>.</p>`}
+    </div>`;
+}
+
+/* ===================== HALAMAN: KELOLA SESI ===================== */
+async function renderSesi(user) {
+  app.innerHTML = `<div class="loading">Memuat...</div>`;
+  const [lokasiRes, sesiRes] = await Promise.all([
+    api("daftarLokasi", {}),
+    api("daftarSesi", {}),
+  ]);
+
+  const opsiLokasi = (lokasiRes.data || [])
+    .map((l) => `<option value="${l.ID}">${l.NamaLokasi} (radius ${l.RadiusMeter} m)</option>`)
+    .join("");
+
+  const barisSesi = (sesiRes.data || [])
+    .map(
+      (s) => `<tr>
+      <td>${formatTanggal(s.Tanggal)}</td>
+      <td>${kapital(s.Jenis)}</td>
+      <td>${s.Aktif ? "Aktif" : "Nonaktif"}</td>
+      <td>
+        <a class="btn" target="_blank" href="#layar/${s.ID}">Tampilkan QR</a>
+        ${s.Aktif ? `<button class="btn btn-secondary" onclick="nonaktifkanSesi(${s.ID})">Nonaktifkan</button>` : ""}
+      </td>
+    </tr>`
+    )
+    .join("");
+
+  app.innerHTML = `
+    <div class="card">
+      <h2>Buat Sesi Absensi Hari Ini</h2>
+      <label>Jenis</label>
+      <select id="in-jenis"><option value="masuk">Masuk</option><option value="pulang">Pulang</option></select>
+      <label>Lokasi</label>
+      <select id="in-lokasi">${opsiLokasi}</select>
+      <button class="btn" onclick="buatSesi(${user.id})">Buat Sesi</button>
+      <div id="sesi-alert"></div>
+    </div>
+    <div class="card">
+      <h3>Riwayat Sesi</h3>
+      <table><tr><th>Tanggal</th><th>Jenis</th><th>Status</th><th>Aksi</th></tr>${barisSesi}</table>
+    </div>`;
+}
+
+async function buatSesi(staffId) {
+  const jenis = document.getElementById("in-jenis").value;
+  const lokasiId = document.getElementById("in-lokasi").value;
+  const res = await api("buatSesi", { jenis, lokasiId, staffId });
+  const box = document.getElementById("sesi-alert");
+  box.innerHTML = `<div class="alert alert-${res.ok ? "success" : "warning"}">${res.ok ? "Sesi berhasil dibuat." : res.pesan}</div>`;
+  if (res.ok) setTimeout(() => renderSesi(getUser()), 800);
+}
+
+async function nonaktifkanSesi(sesiId) {
+  await api("nonaktifkanSesi", { sesiId });
+  renderSesi(getUser());
+}
+
+/* ===================== HALAMAN: LAYAR QR (FULLSCREEN, TANPA LOGIN) ===================== */
+async function renderLayarQR(sesiId) {
+  app.innerHTML = `
+    <div class="layar-fullscreen">
+      <h1 id="layar-judul">Memuat sesi...</h1>
+      <p style="color:#9ca3af;">Arahkan kamera HP-mu (menu "Scan Absen") ke QR di bawah ini</p>
+      <div id="qrcode" class="qr-besar"></div>
+      <div id="layar-timer" class="timer-text" style="color:#60a5fa;">-</div>
+    </div>`;
+
+  document.getElementById("layar-judul").textContent = `Sesi Absensi #${sesiId}`;
+  ambilTokenLayar(sesiId);
+}
+
+async function ambilTokenLayar(sesiId) {
+  const res = await api("getToken", { sesiId });
+  if (!res.ok) return;
+
+  document.getElementById("qrcode").innerHTML = "";
+  new QRCode(document.getElementById("qrcode"), {
+    text: `${sesiId}:${res.token}`,
+    width: 320,
+    height: 320,
+  });
+
+  mulaiHitungMundurLayar(sesiId, res.sisaDetik);
+}
+
+function mulaiHitungMundurLayar(sesiId, detik) {
+  let sisa = detik;
+  const el = document.getElementById("layar-timer");
+  const interval = setInterval(() => {
+    el.textContent = `QR berganti dalam ${sisa} detik`;
+    sisa -= 1;
+    if (sisa < 0) {
+      clearInterval(interval);
+      ambilTokenLayar(sesiId);
+    }
+  }, 1000);
+}
+
+/* ===================== HALAMAN: KELOLA SISWA ===================== */
+async function renderKelolaSiswa(user, halaman = 1, q = "") {
+  app.innerHTML = `<div class="loading">Memuat data siswa...</div>`;
+  const [siswaRes, kelasRes] = await Promise.all([
+    api("daftarSiswa", { q, halaman }),
+    api("daftarKelas", {}),
+  ]);
+
+  const opsiKelas = (kelasRes.data || [])
+    .map((k) => `<option value="${k.NamaKelas}">${k.NamaKelas}</option>`)
+    .join("") || `<option value="Umum">Umum</option>`;
+
+  const barisSiswa = (siswaRes.data || [])
+    .map(
+      (s) => `<tr>
+      <td>${s.NIS}</td><td>${s.Nama}</td><td>${s.Kelas}</td>
+      <td>${s.StatusAktif ? "Aktif" : "Nonaktif"}</td>
+    </tr>`
+    )
+    .join("");
+
+  app.innerHTML = `
+    <div class="card">
+      <h2>Cari Siswa</h2>
+      <input type="text" id="in-cari-siswa" placeholder="Cari nama atau NIS..." value="${q}">
+      <button class="btn" onclick="cariSiswa(${user.id})">Cari</button>
+    </div>
+
+    <div class="card">
+      <h3>Tambah Siswa Satuan</h3>
+      <input type="text" id="in-nis" placeholder="NIS">
+      <input type="text" id="in-nama" placeholder="Nama Lengkap">
+      <select id="in-kelas">${opsiKelas}</select>
+      <input type="text" id="in-pass" placeholder="Password (kosongkan = pakai NIS)">
+      <button class="btn" onclick="tambahSiswa()">Tambah</button>
+      <div id="tambah-alert"></div>
+    </div>
+
+    <div class="card">
+      <h3>Import Massal (CSV)</h3>
+      <p style="font-size:.85rem;color:#6b7280;">Format kolom: <code>nis,nama,kelas</code> (baris pertama header akan dilewati otomatis). Password awal setiap siswa = NIS.</p>
+      <input type="file" id="in-csv" accept=".csv">
+      <button class="btn" onclick="importCSV()">Import</button>
+      <div id="import-alert"></div>
+    </div>
+
+    <div class="card">
+      <h3>Daftar Siswa (${siswaRes.total || 0})</h3>
+      <table><tr><th>NIS</th><th>Nama</th><th>Kelas</th><th>Status</th></tr>${barisSiswa || `<tr><td colspan="4">Tidak ada data.</td></tr>`}</table>
+      <div style="margin-top:12px;">
+        ${halaman > 1 ? `<button class="btn btn-secondary" onclick="renderKelolaSiswa(getUser(), ${halaman - 1}, '${q}')">« Sebelumnya</button>` : ""}
+        <span> Halaman ${halaman} dari ${siswaRes.totalHalaman || 1} </span>
+        ${halaman < (siswaRes.totalHalaman || 1) ? `<button class="btn btn-secondary" onclick="renderKelolaSiswa(getUser(), ${halaman + 1}, '${q}')">Berikutnya »</button>` : ""}
+      </div>
+    </div>`;
+}
+
+function cariSiswa(staffId) {
+  const q = document.getElementById("in-cari-siswa").value.trim();
+  renderKelolaSiswa(getUser(), 1, q);
+}
+
+async function tambahSiswa() {
+  const nis = document.getElementById("in-nis").value.trim();
+  const nama = document.getElementById("in-nama").value.trim();
+  const kelas = document.getElementById("in-kelas").value;
+  const password = document.getElementById("in-pass").value.trim();
+
+  if (!nis || !nama) return;
+  const res = await api("tambahSiswa", { nis, nama, kelas, password });
+  const box = document.getElementById("tambah-alert");
+  box.innerHTML = `<div class="alert alert-${res.ok ? "success" : "danger"}">${res.pesan}</div>`;
+  if (res.ok) setTimeout(() => renderKelolaSiswa(getUser()), 1200);
+}
+
+function importCSV() {
+  const fileInput = document.getElementById("in-csv");
+  const file = fileInput.files[0];
+  const box = document.getElementById("import-alert");
+  if (!file) { box.innerHTML = `<div class="alert alert-danger">Pilih file CSV dahulu.</div>`; return; }
+
+  const reader = new FileReader();
+  reader.onload = async (e) => {
+    const lines = e.target.result.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    // Lewati baris header jika ada (deteksi sederhana: baris 1 mengandung kata "nis")
+    const startIdx = lines[0].toLowerCase().includes("nis") ? 1 : 0;
+    const rows = lines.slice(startIdx).map((line) => {
+      const [nis, nama, kelas] = line.split(",").map((s) => (s || "").trim());
+      return { nis, nama, kelas };
+    });
+
+    box.innerHTML = `<div class="loading">Mengimpor ${rows.length} baris...</div>`;
+    const res = await api("importSiswa", { rows });
+    box.innerHTML = `<div class="alert alert-${res.ok ? "success" : "danger"}">${res.pesan}</div>`;
+    if (res.ok) setTimeout(() => renderKelolaSiswa(getUser()), 1200);
+  };
+  reader.readAsText(file);
+}
+
+/* ===================== HALAMAN: LAPORAN ===================== */
+async function renderLaporan(user, tanggal) {
+  tanggal = tanggal || new Date().toISOString().slice(0, 10);
+  app.innerHTML = `<div class="loading">Memuat laporan...</div>`;
+  const res = await api("laporan", { tanggal });
+
+  const baris = (res.data || [])
+    .map(
+      (r) => `<tr>
+      <td>${r.NISSiswa}</td><td>${r.NamaSiswa}</td><td>${r.KelasSiswa}</td>
+      <td>${formatJam(r.WaktuScan)}</td>
+      <td><span class="badge badge-${r.Status}">${r.Status}</span></td>
+      <td>${r.JarakMeter} m</td>
+      <td><a href="${r.SelfieURL}" target="_blank">Lihat</a></td>
+    </tr>`
+    )
+    .join("");
+
+  app.innerHTML = `
+    <div class="card">
+      <h2>Laporan Absensi Harian</h2>
+      <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;">
+        <div style="flex:1;min-width:180px;">
+          <label>Tanggal</label>
+          <input type="date" id="in-tanggal-laporan" value="${tanggal}">
+        </div>
+        <button class="btn" style="height:44px;" onclick="lihatLaporan()">Lihat</button>
+        <button class="btn btn-secondary" style="height:44px;" onclick="exportLaporanCSV()">⬇ Export CSV</button>
+      </div>
+    </div>
+    <div class="card">
+      <table>
+        <tr><th>NIS</th><th>Nama</th><th>Kelas</th><th>Waktu</th><th>Status</th><th>Jarak</th><th>Selfie</th></tr>
+        ${baris || `<tr><td colspan="7">Tidak ada data untuk tanggal ini.</td></tr>`}
+      </table>
+    </div>`;
+
+  window._laporanData = res.data || [];
+  window._laporanTanggal = tanggal;
+}
+
+function lihatLaporan() {
+  const tanggal = document.getElementById("in-tanggal-laporan").value;
+  renderLaporan(getUser(), tanggal);
+}
+
+function exportLaporanCSV() {
+  const data = window._laporanData || [];
+  let csv = "NIS,Nama,Kelas,Waktu,Status,Jarak(m)\n";
+  data.forEach((r) => {
+    csv += `${r.NISSiswa},${r.NamaSiswa},${r.KelasSiswa},${formatJam(r.WaktuScan)},${r.Status},${r.JarakMeter}\n`;
+  });
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `laporan_absensi_${window._laporanTanggal}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/* ===================== UTIL FORMAT ===================== */
+function kapital(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+function formatTanggal(iso) {
+  const d = new Date(iso);
+  return d.toLocaleDateString("id-ID", { day: "2-digit", month: "2-digit", year: "numeric" });
+}
+function formatJam(iso) {
+  const d = new Date(iso);
+  return d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+function formatTanggalJam(iso) {
+  const d = new Date(iso);
+  return d.toLocaleString("id-ID", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+</script>
+</body>
+</html>
