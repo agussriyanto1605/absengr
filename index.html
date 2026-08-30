@@ -63,7 +63,7 @@
    Deploy > New deployment > Web app > salin URL yang diakhiri /exec
    ===================================================================== */
 const CONFIG = {
-  API_URL: "https://script.google.com/macros/s/AKfycby2mX0m1kgO8LbCou9ako4xGOuhyb6mJ2SufsK4fEuBW0JQlRQ83yqHUNfI119Q3MiVXw/exec",
+  API_URL: "https://script.google.com/macros/s/AKfycbwcOIqjXU6DkxfRyPCKQsD26dNJxzZ46zXeHmwuRr36hOKdF5mKDK19iesusdEFLpv0KQ/exec",
   QR_TOKEN_LIFETIME_SECONDS: 30,
 };
 
@@ -132,6 +132,7 @@ function render() {
     if (route === "sesi") return renderSesi(user);
     if (route === "siswa") return renderKelolaSiswa(user);
     if (route === "laporan") return renderLaporan(user);
+    if (route === "notifikasi-wa") return renderNotifikasiWA(user);
     return renderDashboardAdmin(user);
   }
 }
@@ -151,6 +152,7 @@ function updateNavbar(user) {
       <a onclick="navigasi('sesi')">Sesi Absensi</a>
       <a onclick="navigasi('siswa')">Data Siswa</a>
       <a onclick="navigasi('laporan')">Laporan</a>
+      <a onclick="navigasi('notifikasi-wa')">Notifikasi WA</a>
       <a onclick="logout()">Keluar</a>`;
   }
 }
@@ -410,6 +412,7 @@ async function renderSesi(user) {
       <td>${s.Aktif ? "Aktif" : "Nonaktif"}</td>
       <td>
         <a class="btn" target="_blank" href="#layar/${s.ID}">Tampilkan QR</a>
+        ${s.Aktif ? `<button class="btn btn-secondary" onclick="kirimNotifikasiBelumAbsen(${s.ID})">Notif Belum Absen</button>` : ""}
         ${s.Aktif ? `<button class="btn btn-secondary" onclick="nonaktifkanSesi(${s.ID})">Nonaktifkan</button>` : ""}
       </td>
     </tr>`
@@ -444,6 +447,12 @@ async function buatSesi(staffId) {
 async function nonaktifkanSesi(sesiId) {
   await api("nonaktifkanSesi", { sesiId });
   renderSesi(getUser());
+}
+
+async function kirimNotifikasiBelumAbsen(sesiId) {
+  if (!confirm("Kirim notifikasi WA ke orang tua semua siswa yang belum absen pada sesi ini?")) return;
+  const res = await api("kirimNotifikasiBelumAbsen", { sesiId });
+  alert(res.pesan || (res.ok ? "Selesai." : "Gagal mengirim notifikasi."));
 }
 
 /* ===================== HALAMAN: LAYAR QR (FULLSCREEN, TANPA LOGIN) ===================== */
@@ -503,7 +512,9 @@ async function renderKelolaSiswa(user, halaman = 1, q = "") {
     .map(
       (s) => `<tr>
       <td>${s.NIS}</td><td>${s.Nama}</td><td>${s.Kelas}</td>
+      <td>${s.NomorWA || "-"}</td>
       <td>${s.StatusAktif ? "Aktif" : "Nonaktif"}</td>
+      <td><button class="btn btn-secondary" onclick='editSiswaMulai(${s.ID}, ${JSON.stringify(s.Nama)}, ${JSON.stringify(s.Kelas)}, ${JSON.stringify(s.NomorWA || "")})'>Edit</button></td>
     </tr>`
     )
     .join("");
@@ -520,6 +531,7 @@ async function renderKelolaSiswa(user, halaman = 1, q = "") {
       <input type="text" id="in-nis" placeholder="NIS">
       <input type="text" id="in-nama" placeholder="Nama Lengkap">
       <select id="in-kelas">${opsiKelas}</select>
+      <input type="text" id="in-wa-ortu" placeholder="No. WA Orang Tua (contoh: 081234567890)">
       <input type="text" id="in-pass" placeholder="Password (kosongkan = pakai NIS)">
       <button class="btn" onclick="tambahSiswa()">Tambah</button>
       <div id="tambah-alert"></div>
@@ -527,21 +539,57 @@ async function renderKelolaSiswa(user, halaman = 1, q = "") {
 
     <div class="card">
       <h3>Import Massal (CSV)</h3>
-      <p style="font-size:.85rem;color:#6b7280;">Format kolom: <code>nis,nama,kelas</code> (baris pertama header akan dilewati otomatis). Password awal setiap siswa = NIS.</p>
+      <p style="font-size:.85rem;color:#6b7280;">Format kolom: <code>nis,nama,kelas,nomor_wa</code> (kolom <code>nomor_wa</code> opsional; baris pertama header akan dilewati otomatis). Password awal setiap siswa = NIS.</p>
       <input type="file" id="in-csv" accept=".csv">
       <button class="btn" onclick="importCSV()">Import</button>
       <div id="import-alert"></div>
     </div>
 
+    <div class="card hidden" id="edit-siswa-card">
+      <h3>Edit Siswa</h3>
+      <input type="hidden" id="edit-id">
+      <label>Nama</label>
+      <input type="text" id="edit-nama">
+      <label>Kelas</label>
+      <input type="text" id="edit-kelas">
+      <label>No. WA Orang Tua</label>
+      <input type="text" id="edit-wa-ortu" placeholder="081234567890">
+      <button class="btn" onclick="simpanEditSiswa()">Simpan</button>
+      <button class="btn btn-secondary" onclick="document.getElementById('edit-siswa-card').classList.add('hidden')">Batal</button>
+      <div id="edit-alert"></div>
+    </div>
+
     <div class="card">
       <h3>Daftar Siswa (${siswaRes.total || 0})</h3>
-      <table><tr><th>NIS</th><th>Nama</th><th>Kelas</th><th>Status</th></tr>${barisSiswa || `<tr><td colspan="4">Tidak ada data.</td></tr>`}</table>
+      <table><tr><th>NIS</th><th>Nama</th><th>Kelas</th><th>WA Ortu</th><th>Status</th><th></th></tr>${barisSiswa || `<tr><td colspan="6">Tidak ada data.</td></tr>`}</table>
       <div style="margin-top:12px;">
         ${halaman > 1 ? `<button class="btn btn-secondary" onclick="renderKelolaSiswa(getUser(), ${halaman - 1}, '${q}')">« Sebelumnya</button>` : ""}
         <span> Halaman ${halaman} dari ${siswaRes.totalHalaman || 1} </span>
         ${halaman < (siswaRes.totalHalaman || 1) ? `<button class="btn btn-secondary" onclick="renderKelolaSiswa(getUser(), ${halaman + 1}, '${q}')">Berikutnya »</button>` : ""}
       </div>
     </div>`;
+}
+
+function editSiswaMulai(id, nama, kelas, nomorWA) {
+  document.getElementById("edit-id").value = id;
+  document.getElementById("edit-nama").value = nama;
+  document.getElementById("edit-kelas").value = kelas;
+  document.getElementById("edit-wa-ortu").value = nomorWA;
+  const card = document.getElementById("edit-siswa-card");
+  card.classList.remove("hidden");
+  card.scrollIntoView({ behavior: "smooth" });
+}
+
+async function simpanEditSiswa() {
+  const id = document.getElementById("edit-id").value;
+  const nama = document.getElementById("edit-nama").value.trim();
+  const kelas = document.getElementById("edit-kelas").value.trim();
+  const nomorWA = document.getElementById("edit-wa-ortu").value.trim();
+  const box = document.getElementById("edit-alert");
+  box.innerHTML = `<div class="loading">Menyimpan...</div>`;
+  const res = await api("editSiswa", { id, nama, kelas, nomorWA });
+  box.innerHTML = `<div class="alert alert-${res.ok ? "success" : "danger"}">${res.pesan}</div>`;
+  if (res.ok) setTimeout(() => renderKelolaSiswa(getUser()), 1000);
 }
 
 function cariSiswa(staffId) {
@@ -553,10 +601,11 @@ async function tambahSiswa() {
   const nis = document.getElementById("in-nis").value.trim();
   const nama = document.getElementById("in-nama").value.trim();
   const kelas = document.getElementById("in-kelas").value;
+  const nomorWA = document.getElementById("in-wa-ortu").value.trim();
   const password = document.getElementById("in-pass").value.trim();
 
   if (!nis || !nama) return;
-  const res = await api("tambahSiswa", { nis, nama, kelas, password });
+  const res = await api("tambahSiswa", { nis, nama, kelas, nomorWA, password });
   const box = document.getElementById("tambah-alert");
   box.innerHTML = `<div class="alert alert-${res.ok ? "success" : "danger"}">${res.pesan}</div>`;
   if (res.ok) setTimeout(() => renderKelolaSiswa(getUser()), 1200);
@@ -574,8 +623,8 @@ function importCSV() {
     // Lewati baris header jika ada (deteksi sederhana: baris 1 mengandung kata "nis")
     const startIdx = lines[0].toLowerCase().includes("nis") ? 1 : 0;
     const rows = lines.slice(startIdx).map((line) => {
-      const [nis, nama, kelas] = line.split(",").map((s) => (s || "").trim());
-      return { nis, nama, kelas };
+      const [nis, nama, kelas, nomorWA] = line.split(",").map((s) => (s || "").trim());
+      return { nis, nama, kelas, nomorWA };
     });
 
     box.innerHTML = `<div class="loading">Mengimpor ${rows.length} baris...</div>`;
@@ -586,10 +635,43 @@ function importCSV() {
   reader.readAsText(file);
 }
 
-/* ===================== HALAMAN: LAPORAN ===================== */
-async function renderLaporan(user, tanggal) {
+/* ===================== HALAMAN: LAPORAN (HARIAN / MINGGUAN / BULANAN) ===================== */
+function renderLaporan(user) {
+  app.innerHTML = `
+    <div class="card">
+      <h2>Laporan Absensi</h2>
+      <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;">
+        <button class="btn" id="tab-harian" onclick="tabLaporan('harian')">Harian</button>
+        <button class="btn btn-secondary" id="tab-mingguan" onclick="tabLaporan('mingguan')">Mingguan</button>
+        <button class="btn btn-secondary" id="tab-bulanan" onclick="tabLaporan('bulanan')">Bulanan</button>
+      </div>
+      <div id="laporan-content"></div>
+    </div>`;
+  tabLaporan("harian");
+}
+
+function tabLaporan(tab) {
+  ["harian", "mingguan", "bulanan"].forEach((t) => {
+    document.getElementById(`tab-${t}`).className = t === tab ? "btn" : "btn btn-secondary";
+  });
+  if (tab === "harian") return tampilLaporanHarian();
+  if (tab === "mingguan") return tampilLaporanMingguan();
+  return tampilLaporanBulanan();
+}
+
+function seninMingguIni() {
+  const d = new Date();
+  const hari = d.getDay(); // 0 = Minggu
+  const selisih = hari === 0 ? -6 : 1 - hari;
+  d.setDate(d.getDate() + selisih);
+  return d.toISOString().slice(0, 10);
+}
+
+/* --- Tab Harian --- */
+async function tampilLaporanHarian(tanggal) {
   tanggal = tanggal || new Date().toISOString().slice(0, 10);
-  app.innerHTML = `<div class="loading">Memuat laporan...</div>`;
+  const content = document.getElementById("laporan-content");
+  content.innerHTML = `<div class="loading">Memuat laporan harian...</div>`;
   const res = await api("laporan", { tanggal });
 
   const baris = (res.data || [])
@@ -604,47 +686,241 @@ async function renderLaporan(user, tanggal) {
     )
     .join("");
 
-  app.innerHTML = `
-    <div class="card">
-      <h2>Laporan Absensi Harian</h2>
-      <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;">
-        <div style="flex:1;min-width:180px;">
-          <label>Tanggal</label>
-          <input type="date" id="in-tanggal-laporan" value="${tanggal}">
-        </div>
-        <button class="btn" style="height:44px;" onclick="lihatLaporan()">Lihat</button>
-        <button class="btn btn-secondary" style="height:44px;" onclick="exportLaporanCSV()">⬇ Export CSV</button>
+  content.innerHTML = `
+    <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:16px;">
+      <div style="flex:1;min-width:180px;">
+        <label>Tanggal</label>
+        <input type="date" id="in-tanggal-laporan" value="${tanggal}">
       </div>
+      <button class="btn" style="height:44px;" onclick="tampilLaporanHarian(document.getElementById('in-tanggal-laporan').value)">Lihat</button>
+      <button class="btn btn-secondary" style="height:44px;" onclick="exportLaporanHarianCSV()">⬇ Export CSV</button>
     </div>
-    <div class="card">
-      <table>
-        <tr><th>NIS</th><th>Nama</th><th>Kelas</th><th>Waktu</th><th>Status</th><th>Jarak</th><th>Selfie</th></tr>
-        ${baris || `<tr><td colspan="7">Tidak ada data untuk tanggal ini.</td></tr>`}
-      </table>
-    </div>`;
+    <table>
+      <tr><th>NIS</th><th>Nama</th><th>Kelas</th><th>Waktu</th><th>Status</th><th>Jarak</th><th>Selfie</th></tr>
+      ${baris || `<tr><td colspan="7">Tidak ada data untuk tanggal ini.</td></tr>`}
+    </table>`;
 
-  window._laporanData = res.data || [];
-  window._laporanTanggal = tanggal;
+  window._laporanHarianData = res.data || [];
+  window._laporanHarianTanggal = tanggal;
 }
 
-function lihatLaporan() {
-  const tanggal = document.getElementById("in-tanggal-laporan").value;
-  renderLaporan(getUser(), tanggal);
-}
-
-function exportLaporanCSV() {
-  const data = window._laporanData || [];
+function exportLaporanHarianCSV() {
+  const data = window._laporanHarianData || [];
   let csv = "NIS,Nama,Kelas,Waktu,Status,Jarak(m)\n";
   data.forEach((r) => {
     csv += `${r.NISSiswa},${r.NamaSiswa},${r.KelasSiswa},${formatJam(r.WaktuScan)},${r.Status},${r.JarakMeter}\n`;
   });
+  unduhCSV(csv, `laporan_harian_${window._laporanHarianTanggal}.csv`);
+}
+
+/* --- Tab Mingguan --- */
+async function tampilLaporanMingguan(tanggalMulai) {
+  tanggalMulai = tanggalMulai || seninMingguIni();
+  const content = document.getElementById("laporan-content");
+  content.innerHTML = `<div class="loading">Memuat laporan mingguan...</div>`;
+  const res = await api("laporanMingguan", { tanggalMulai });
+
+  const baris = (res.data || [])
+    .map(
+      (r) => `<tr>
+      <td>${r.NIS}</td><td>${r.Nama}</td><td>${r.Kelas}</td>
+      <td>${r.Hadir}</td><td>${r.Telat}</td><td>${r.Ditolak}</td><td>${r.TidakHadir}</td>
+      <td>${r.PersentaseKehadiran}%</td>
+    </tr>`
+    )
+    .join("");
+
+  content.innerHTML = `
+    <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:12px;">
+      <div style="flex:1;min-width:180px;">
+        <label>Mulai Minggu (Senin)</label>
+        <input type="date" id="in-mulai-mingguan" value="${tanggalMulai}">
+      </div>
+      <button class="btn" style="height:44px;" onclick="tampilLaporanMingguan(document.getElementById('in-mulai-mingguan').value)">Lihat</button>
+      <button class="btn btn-secondary" style="height:44px;" onclick="exportLaporanMingguanCSV()">⬇ Export CSV</button>
+    </div>
+    <p style="color:#6b7280;font-size:.85rem;">Periode: ${res.mulai} s/d ${res.selesai} &middot; Total sesi "masuk" dalam periode: ${res.totalSesiMasuk}</p>
+    <table>
+      <tr><th>NIS</th><th>Nama</th><th>Kelas</th><th>Hadir</th><th>Telat</th><th>Ditolak</th><th>Tidak Hadir</th><th>% Kehadiran</th></tr>
+      ${baris || `<tr><td colspan="8">Tidak ada data untuk periode ini.</td></tr>`}
+    </table>`;
+
+  window._laporanMingguanData = res.data || [];
+  window._laporanMingguanPeriode = `${res.mulai}_sd_${res.selesai}`;
+}
+
+function exportLaporanMingguanCSV() {
+  const data = window._laporanMingguanData || [];
+  let csv = "NIS,Nama,Kelas,Hadir,Telat,Ditolak,TidakHadir,PersentaseKehadiran\n";
+  data.forEach((r) => {
+    csv += `${r.NIS},${r.Nama},${r.Kelas},${r.Hadir},${r.Telat},${r.Ditolak},${r.TidakHadir},${r.PersentaseKehadiran}%\n`;
+  });
+  unduhCSV(csv, `laporan_mingguan_${window._laporanMingguanPeriode}.csv`);
+}
+
+/* --- Tab Bulanan --- */
+async function tampilLaporanBulanan(bulan) {
+  bulan = bulan || new Date().toISOString().slice(0, 7);
+  const content = document.getElementById("laporan-content");
+  content.innerHTML = `<div class="loading">Memuat laporan bulanan...</div>`;
+  const res = await api("laporanBulanan", { bulan });
+
+  const baris = (res.data || [])
+    .map(
+      (r) => `<tr>
+      <td>${r.NIS}</td><td>${r.Nama}</td><td>${r.Kelas}</td>
+      <td>${r.Hadir}</td><td>${r.Telat}</td><td>${r.Ditolak}</td><td>${r.TidakHadir}</td>
+      <td>${r.PersentaseKehadiran}%</td>
+    </tr>`
+    )
+    .join("");
+
+  content.innerHTML = `
+    <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:12px;">
+      <div style="flex:1;min-width:180px;">
+        <label>Bulan</label>
+        <input type="month" id="in-bulan-laporan" value="${bulan}">
+      </div>
+      <button class="btn" style="height:44px;" onclick="tampilLaporanBulanan(document.getElementById('in-bulan-laporan').value)">Lihat</button>
+      <button class="btn btn-secondary" style="height:44px;" onclick="exportLaporanBulananCSV()">⬇ Export CSV</button>
+    </div>
+    <p style="color:#6b7280;font-size:.85rem;">Periode: ${res.mulai} s/d ${res.selesai} &middot; Total sesi "masuk" dalam periode: ${res.totalSesiMasuk}</p>
+    <table>
+      <tr><th>NIS</th><th>Nama</th><th>Kelas</th><th>Hadir</th><th>Telat</th><th>Ditolak</th><th>Tidak Hadir</th><th>% Kehadiran</th></tr>
+      ${baris || `<tr><td colspan="8">Tidak ada data untuk bulan ini.</td></tr>`}
+    </table>`;
+
+  window._laporanBulananData = res.data || [];
+  window._laporanBulananBulan = bulan;
+}
+
+function exportLaporanBulananCSV() {
+  const data = window._laporanBulananData || [];
+  let csv = "NIS,Nama,Kelas,Hadir,Telat,Ditolak,TidakHadir,PersentaseKehadiran\n";
+  data.forEach((r) => {
+    csv += `${r.NIS},${r.Nama},${r.Kelas},${r.Hadir},${r.Telat},${r.Ditolak},${r.TidakHadir},${r.PersentaseKehadiran}%\n`;
+  });
+  unduhCSV(csv, `laporan_bulanan_${window._laporanBulananBulan}.csv`);
+}
+
+function unduhCSV(csv, namaFile) {
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `laporan_absensi_${window._laporanTanggal}.csv`;
+  a.download = namaFile;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+/* ===================== HALAMAN: NOTIFIKASI WA (PENGATURAN & LOG) ===================== */
+function renderNotifikasiWA(user) {
+  app.innerHTML = `
+    <div class="card">
+      <h2>Notifikasi WhatsApp ke Orang Tua</h2>
+      <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;">
+        <button class="btn" id="tab-wa-pengaturan" onclick="tabNotifikasiWA('pengaturan')">Pengaturan</button>
+        <button class="btn btn-secondary" id="tab-wa-log" onclick="tabNotifikasiWA('log')">Log Pengiriman</button>
+      </div>
+      <div id="wa-content"></div>
+    </div>`;
+  tabNotifikasiWA("pengaturan");
+}
+
+function tabNotifikasiWA(tab) {
+  document.getElementById("tab-wa-pengaturan").className = tab === "pengaturan" ? "btn" : "btn btn-secondary";
+  document.getElementById("tab-wa-log").className = tab === "log" ? "btn" : "btn btn-secondary";
+  if (tab === "pengaturan") return tampilPengaturanWA();
+  return tampilLogWA();
+}
+
+async function tampilPengaturanWA() {
+  const content = document.getElementById("wa-content");
+  content.innerHTML = `<div class="loading">Memuat pengaturan...</div>`;
+  const res = await api("getPengaturan", {});
+  const cfg = res.data || {};
+
+  content.innerHTML = `
+    <div id="wa-alert"></div>
+    <label>Provider WA Gateway</label>
+    <select id="wa-provider">
+      <option value="fonnte" ${cfg.WA_PROVIDER === "fonnte" ? "selected" : ""}>Fonnte</option>
+      <option value="wablas" ${cfg.WA_PROVIDER === "wablas" ? "selected" : ""}>Wablas</option>
+    </select>
+    <label>URL API</label>
+    <input type="text" id="wa-url" value="${cfg.WA_API_URL || ""}">
+    <label>Token / API Key</label>
+    <input type="text" id="wa-token" value="${cfg.WA_API_TOKEN || ""}">
+    <label>Nama Sekolah (dipakai di template pesan)</label>
+    <input type="text" id="wa-nama-sekolah" value="${cfg.NAMA_SEKOLAH || ""}">
+    <label style="display:flex;align-items:center;gap:8px;font-weight:normal;">
+      <input type="checkbox" id="wa-aktif" style="width:auto;margin:0;" ${String(cfg.WA_AKTIF).toUpperCase() === "TRUE" ? "checked" : ""}>
+      Aktifkan pengiriman notifikasi WA otomatis
+    </label>
+    <button class="btn" onclick="simpanPengaturanWA()">Simpan Pengaturan</button>
+
+    <hr style="margin:24px 0;border:none;border-top:1px solid #e5e7eb;">
+    <h3>Tes Kirim Pesan</h3>
+    <label>Nomor WA Tujuan</label>
+    <input type="text" id="wa-nomor-tes" placeholder="081234567890">
+    <button class="btn btn-secondary" onclick="testKirimWA()">Kirim Pesan Tes</button>
+    <div id="wa-tes-alert"></div>
+
+    <p style="font-size:.8rem;color:#6b7280;margin-top:16px;">
+      Perlu akun & token dari penyedia WA gateway pihak ketiga, misalnya
+      <a href="https://fonnte.com" target="_blank" rel="noopener">fonnte.com</a> atau
+      <a href="https://wablas.com" target="_blank" rel="noopener">wablas.com</a>.
+      Salin URL endpoint dan token dari dashboard mereka ke form di atas.
+    </p>`;
+}
+
+async function simpanPengaturanWA() {
+  const pengaturan = {
+    WA_PROVIDER: document.getElementById("wa-provider").value,
+    WA_API_URL: document.getElementById("wa-url").value.trim(),
+    WA_API_TOKEN: document.getElementById("wa-token").value.trim(),
+    NAMA_SEKOLAH: document.getElementById("wa-nama-sekolah").value.trim(),
+    WA_AKTIF: document.getElementById("wa-aktif").checked ? "TRUE" : "FALSE",
+  };
+  const box = document.getElementById("wa-alert");
+  box.innerHTML = `<div class="loading">Menyimpan...</div>`;
+  const res = await api("setPengaturan", { pengaturan });
+  box.innerHTML = `<div class="alert alert-${res.ok ? "success" : "danger"}">${res.pesan}</div>`;
+}
+
+async function testKirimWA() {
+  const nomor = document.getElementById("wa-nomor-tes").value.trim();
+  const box = document.getElementById("wa-tes-alert");
+  if (!nomor) {
+    box.innerHTML = `<div class="alert alert-danger">Isi nomor WA tujuan dahulu.</div>`;
+    return;
+  }
+  box.innerHTML = `<div class="loading">Mengirim pesan tes...</div>`;
+  const res = await api("testKirimWA", { nomor });
+  box.innerHTML = `<div class="alert alert-${res.ok ? "success" : "danger"}">${res.pesan}</div>`;
+}
+
+async function tampilLogWA() {
+  const content = document.getElementById("wa-content");
+  content.innerHTML = `<div class="loading">Memuat log notifikasi...</div>`;
+  const res = await api("logNotifikasiWA", {});
+
+  const baris = (res.data || [])
+    .map(
+      (r) => `<tr>
+      <td>${formatTanggalJam(r.Waktu)}</td><td>${r.NamaSiswa}</td><td>${r.Nomor}</td>
+      <td>${r.Jenis}</td>
+      <td><span class="badge badge-${r.Status === "terkirim" ? "hadir" : "ditolak_lokasi"}">${r.Status}</span></td>
+      <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${String(r.Keterangan || "").replace(/"/g, "&quot;")}">${r.Keterangan || "-"}</td>
+    </tr>`
+    )
+    .join("");
+
+  content.innerHTML = `
+    <table>
+      <tr><th>Waktu</th><th>Siswa</th><th>Nomor</th><th>Jenis</th><th>Status</th><th>Keterangan</th></tr>
+      ${baris || `<tr><td colspan="6">Belum ada log notifikasi WA.</td></tr>`}
+    </table>`;
 }
 
 /* ===================== UTIL FORMAT ===================== */
